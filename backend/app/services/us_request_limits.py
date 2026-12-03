@@ -1,5 +1,6 @@
 """Bound private write bodies before JSON parsing; never logs request content."""
 import asyncio
+from time import monotonic
 
 from starlette.responses import JSONResponse
 
@@ -30,10 +31,15 @@ class USRequestBodyLimit:
                     return await reject(413, 'US request body exceeds supported size')
         body = bytearray()
         oversized = False
+        deadline = monotonic() + BODY_DEADLINE_SECONDS
         try:
             async with asyncio.timeout(BODY_DEADLINE_SECONDS):
                 while True:
                     message = await receive()
+                    # Buffered ASGI messages can arrive without yielding to the
+                    # event loop that runs asyncio's timeout callback.
+                    if monotonic() >= deadline:
+                        raise TimeoutError()
                     if message['type'] == 'http.disconnect':
                         return
                     if message['type'] != 'http.request':
@@ -45,6 +51,8 @@ class USRequestBodyLimit:
                     body.extend(chunk)
                     if not message.get('more_body', False):
                         break
+                if monotonic() >= deadline:
+                    raise TimeoutError()
         except TimeoutError:
             return await reject(408, 'US request body was not received in time')
         if oversized:

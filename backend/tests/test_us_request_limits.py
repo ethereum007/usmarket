@@ -1,4 +1,5 @@
 import asyncio
+import pytest
 from fastapi.testclient import TestClient
 
 from app.services import us_request_limits as limits
@@ -48,6 +49,31 @@ def test_receive_deadline_does_not_reach_application(monkeypatch):
     monkeypatch.setattr(limits, 'BODY_DEADLINE_SECONDS', 0.01)
     sent, reached, _ = asyncio.run(invoke([], stalled=True))
     assert sent[0]['status'] == 408 and reached == []
+
+
+@pytest.mark.parametrize('kind', ['body', 'empty', 'unexpected'])
+def test_buffered_receive_cannot_bypass_total_body_deadline(monkeypatch, kind):
+    # Awaiting an immediately ready receive coroutine need not yield to the
+    # event loop, so its scheduled timeout callback alone is insufficient.
+    now = [0.0]
+    monkeypatch.setattr(limits, 'monotonic', lambda: now[0], raising=False)
+    monkeypatch.setattr(limits, 'BODY_DEADLINE_SECONDS', 1)
+    sent, reached, reads = [], [], []
+    async def receive():
+        reads.append(True)
+        now[0] += 0.6
+        return {'type':'other' if kind == 'unexpected' else 'http.request',
+                'body':b'' if kind == 'empty' else b'x', 'more_body':len(reads) < 2}
+    async def send(message):sent.append(message)
+    async def downstream(scope, receive, send):reached.append(await receive())
+    asyncio.run(limits.USRequestBodyLimit(downstream)(
+        {'type':'http','method':'POST','path':'/api/us/plans','headers':[]}, receive, send))
+    assert len(reads) == 2 and reached == []
+    assert sent[0]['status'] == 408
+    assert dict(sent[0]['headers'])[b'cache-control'] == b'private, no-store'
+    assert sent[-1]['body'] == b'{"detail":"US request body was not received in time"}'
+    _, recovered, _ = asyncio.run(invoke([{'type':'http.request','body':b'valid','more_body':False}]))
+    assert recovered == [{'type':'http.request','body':b'valid','more_body':False}]
 
 
 def test_disconnected_upload_does_not_reach_application():
