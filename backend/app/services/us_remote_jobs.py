@@ -103,5 +103,5 @@ def execute(action, token, job_id=None, payload=None):
             if payload['state'] == 'completed' and observation['package_id'] != payload.get('package_id'):
                 raise ValueError('Unconfirmed completion identity')
         return observation
-    except (httpx.HTTPError, ValueError, TypeError, OverflowError):
+    except (httpx.HTTPError, ValueError, TypeError, OverflowError, RecursionError):
         raise HTTPException(503, 'Refresh status storage is temporarily unavailable') from None

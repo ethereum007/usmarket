@@ -90,5 +90,5 @@ def execute(operation, args, token):
             return None
         return verified_plan(result, args[1], args[2] if action == 'get' else args[2]+1,
                              args[3] if action == 'save' else None)
-    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError, RecursionError):
         raise HTTPException(503, 'US remote plan storage is unavailable; no save was confirmed') from None

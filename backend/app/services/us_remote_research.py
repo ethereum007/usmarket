@@ -44,5 +44,5 @@ def execute(action, token, package_id=None, package_payload=None):
             if not same_value(content(result), content(package_payload)):
                 raise ValueError('Publication acknowledgement does not match immutable content')
         return result
-    except (httpx.HTTPError, ValueError, TypeError):
+    except (httpx.HTTPError, ValueError, TypeError, RecursionError):
         raise HTTPException(503, 'US remote research storage is unavailable; publication was not confirmed') from None
