@@ -330,6 +330,34 @@ def test_auth_response_at_decoded_limit_is_accepted():
         assert asyncio.run(us_auth.verify_us_token('test-session'))['id'] == identity
 
 
+def test_deep_auth_metadata_returns_fixed_failure_then_allows_valid_identity():
+    import json
+    import sys
+    identity = '11111111-1111-4111-8111-111111111111'
+    valid = json.dumps({'id': identity, 'email': 'owner@example.com',
+                        'email_confirmed_at': '2026-01-01T00:00:00Z'}).encode()
+    depth = sys.getrecursionlimit() + 100
+    payload = valid[:-1] + b',"user_metadata":' + b'[' * depth + b'null' + b']' * depth + b'}'
+    assert len(payload) < us_auth.MAX_AUTH_RESPONSE_BYTES
+    # The byte limit alone cannot protect the JSON decoder's nesting limit.
+    with pytest.raises(RecursionError):
+        json.loads(payload)
+    config = SimpleNamespace(SUPABASE_URL='https://apidhmrlawbjvisnadht.supabase.co',
+                             SUPABASE_ANON_KEY='test-public-key')
+    malformed = httpx.Response(200, content=payload)
+    with patch.object(us_auth, 'settings', config), \
+         patch.dict(us_auth.os.environ, {'US_INVITED_USER_IDS': identity}):
+        with patch.object(us_auth.httpx, 'AsyncClient', provider_client(malformed)):
+            response = TestClient(auth_app()).get('/private', headers={'Authorization': 'Bearer test-session'})
+        assert response.status_code == 503
+        assert response.json() == {'detail': 'US authentication returned an invalid response'}
+        assert malformed.is_closed
+        with patch.object(us_auth.httpx, 'AsyncClient', provider_client(httpx.Response(200, content=valid))):
+            recovered = TestClient(auth_app()).get('/private', headers={'Authorization': 'Bearer test-session'})
+        assert recovered.status_code == 200
+        assert recovered.json() == {'id': identity}
+
+
 def test_auth_deadline_also_bounds_stream_body_and_closes_response():
     import asyncio
     class Body(httpx.AsyncByteStream):

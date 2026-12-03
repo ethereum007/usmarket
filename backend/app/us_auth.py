@@ -66,7 +66,7 @@ async def verify_us_token(token: str) -> dict:
         raise HTTPException(503, 'US authentication is temporarily unavailable') from None
     try:
         user = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise HTTPException(503, 'US authentication returned an invalid response') from None
     if not isinstance(user,dict) or not isinstance(user.get('id'),str) or not user['id'].strip():
         raise HTTPException(503, 'US authentication returned an invalid identity')
