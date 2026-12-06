@@ -4,6 +4,7 @@ import httpx
 from fastapi import HTTPException
 from app.config import settings
 from app.services.us_json import same_value
+from app.services.us_remote_transport import post
 from app.services.us_target import dedicated_supabase_origin
 from app.services.us_publication import validate, content
 
@@ -26,7 +27,7 @@ def execute(action, token, package_id=None, package_payload=None):
         body['package_payload'] = package_payload
     try:
         with httpx.Client(timeout=15, follow_redirects=False) as client:
-            response = client.post(settings.SUPABASE_URL.rstrip('/') + '/rest/v1/rpc/us_research_store',
+            response = post(client, settings.SUPABASE_URL.rstrip('/') + '/rest/v1/rpc/us_research_store',
                 headers={'Authorization':'Bearer ' + token, 'apikey':settings.SUPABASE_ANON_KEY}, json=body)
         if response.status_code == 409:
             raise HTTPException(409, 'Saved research conflicts with immutable evidence')

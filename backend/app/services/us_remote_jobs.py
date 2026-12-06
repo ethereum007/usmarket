@@ -6,6 +6,7 @@ import httpx
 from fastapi import HTTPException
 from app.config import settings
 from app.services.us_json import same_value
+from app.services.us_remote_transport import post
 from app.services.us_target import dedicated_supabase_origin
 from app.services.us_publication import validate, content
 
@@ -64,7 +65,7 @@ def execute(action, token, job_id=None, payload=None):
         if action == 'publish':
             validate(payload)
         with httpx.Client(timeout=10, follow_redirects=False) as client:
-            response = client.post(settings.SUPABASE_URL.rstrip('/')+'/rest/v1/rpc/'+endpoint,
+            response = post(client, settings.SUPABASE_URL.rstrip('/')+'/rest/v1/rpc/'+endpoint,
                 headers={'Authorization':'Bearer '+token,'apikey':settings.SUPABASE_ANON_KEY},json=body)
         if response.status_code == 409:
             raise HTTPException(409, 'Refresh status changed; check saved research before retrying')

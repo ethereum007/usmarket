@@ -51,3 +51,83 @@ def test_nested_storage_reply_fails_closed_and_later_read_succeeds(operation):
         assert responses[0].is_closed
         assert recover() == []
     assert len(responses) == 2
+
+
+@pytest.mark.parametrize('module', [us_remote_plans, us_remote_research, us_remote_jobs])
+@pytest.mark.parametrize('compressed', [False, True])
+def test_oversized_storage_reply_is_closed_without_confirmation_and_recovers(module, compressed):
+    import gzip
+    payload = b'[' + b' ' * (17 * 1024 * 1024) + b']'
+    encoded = gzip.compress(payload) if compressed else payload
+    streams = []
+    class Body(httpx.SyncByteStream):
+        def __init__(self, data):
+            self.data, self.reads, self.closed = data, 0, False
+        def __iter__(self):
+            for start in range(0, len(self.data), 65536):
+                self.reads += 1
+                yield self.data[start:start + 65536]
+        def close(self):self.closed = True
+    def handler(request):
+        stream = Body(encoded if not streams else b'[]')
+        streams.append(stream)
+        return httpx.Response(200, stream=stream,
+                              headers={'Content-Encoding': 'gzip'} if compressed and len(streams) == 1 else {})
+    client = httpx.Client
+    config = SimpleNamespace(SUPABASE_URL='https://apidhmrlawbjvisnadht.supabase.co',
+                             SUPABASE_ANON_KEY='synthetic-public-key')
+    def invoke():
+        if module is us_remote_plans:
+            return module.execute(swing_repository.list_plans, ('private-owner',), 'synthetic-token')
+        return module.execute('list', 'synthetic-token')
+    with patch.object(module, 'settings', config), \
+         patch.object(module.httpx, 'Client', lambda **kwargs: client(transport=httpx.MockTransport(handler), **kwargs)):
+        with pytest.raises(HTTPException) as failure:
+            invoke()
+        assert failure.value.status_code == 503
+        assert streams[0].closed
+        if not compressed:
+            assert streams[0].reads < len(encoded) // 65536
+        assert invoke() == []
+        assert streams[1].closed
+
+
+@pytest.mark.parametrize('status', [200, 400])
+@pytest.mark.parametrize('extra', [0, 1])
+@pytest.mark.parametrize('compressed', [False, True])
+def test_remote_reply_exact_decoded_limit(status, extra, compressed):
+    import gzip
+    from app.services import us_remote_transport as transport
+    payload = b'[' + b' ' * (62 + extra) + b']'
+    replies = []
+    def handler(request):
+        response = httpx.Response(status, content=gzip.compress(payload) if compressed else payload,
+                                  headers={'Content-Encoding': 'gzip'} if compressed else {})
+        replies.append(response)
+        return response
+    with patch.object(transport, 'MAX_REPLY_BYTES', 64), \
+         httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        if extra:
+            with pytest.raises(ValueError, match='exceeds size limit'):
+                transport.post(client, 'https://example.test/rpc', headers={}, json={})
+        else:
+            response = transport.post(client, 'https://example.test/rpc', headers={}, json={})
+            assert response.status_code == status
+            assert response.json() == []
+            assert response.content == payload
+    assert replies[0].is_closed
+
+
+@pytest.mark.parametrize('status', [401, 403, 409, 500])
+def test_remote_non_json_error_status_does_not_consume_body(status):
+    from app.services import us_remote_transport as transport
+    class Unreadable(httpx.SyncByteStream):
+        closed = False
+        def __iter__(self):raise AssertionError('Error body must not be read')
+        def close(self):self.closed = True
+    stream = Unreadable()
+    with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(status, stream=stream))) as client:
+        response = transport.post(client, 'https://example.test/rpc', headers={}, json={})
+    assert response.status_code == status
+    assert response.content == b''
+    assert stream.closed

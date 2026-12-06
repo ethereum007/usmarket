@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from app.config import settings
 from app.services.us_target import dedicated_supabase_origin
 from app.services.us_json import same_value
+from app.services.us_remote_transport import post
 
 
 def verified_plan(row, plan_id=None, revision=None, source=None):
@@ -75,7 +76,7 @@ def execute(operation, args, token):
         body.update(expected_revision=args[2], plan_payload=args[3])
     try:
         with httpx.Client(timeout=10, follow_redirects=False) as client:
-            response = client.post(settings.SUPABASE_URL.rstrip('/') + '/rest/v1/rpc/us_plan_store',
+            response = post(client, settings.SUPABASE_URL.rstrip('/') + '/rest/v1/rpc/us_plan_store',
                 headers={'Authorization':'Bearer ' + token, 'apikey':settings.SUPABASE_ANON_KEY}, json=body)
         if response.status_code == 409 or (response.status_code == 400 and response.json().get('code') == '40001'):
             raise HTTPException(409, 'Plan unavailable or changed; reload before saving')
