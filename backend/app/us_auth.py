@@ -20,6 +20,17 @@ from app.services.us_target import dedicated_supabase_origin
 AUTH_DEADLINE_SECONDS = 5.0
 MAX_AUTH_RESPONSE_BYTES = 256 * 1024
 
+
+def unique_identity_fields(pairs):
+    """Reject ambiguous JSON objects, including escaped keys and metadata."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('Duplicate identity response field')
+        result[key] = value
+    return result
+
+
 def unauthorized():
     return HTTPException(401, 'Sign in to the US workspace', headers={'WWW-Authenticate':'Bearer'})
 
@@ -65,7 +76,7 @@ async def verify_us_token(token: str) -> dict:
     except (httpx.HTTPError, TimeoutError):
         raise HTTPException(503, 'US authentication is temporarily unavailable') from None
     try:
-        user = json.loads(body)
+        user = json.loads(body, object_pairs_hook=unique_identity_fields)
     except (ValueError, RecursionError):
         raise HTTPException(503, 'US authentication returned an invalid response') from None
     if not isinstance(user,dict) or not isinstance(user.get('id'),str) or not user['id'].strip():

@@ -383,3 +383,31 @@ def test_auth_deadline_also_bounds_stream_body_and_closes_response():
             assert failure.value.detail == 'US authentication is temporarily unavailable'
             assert body.closed
     asyncio.run(exercise())
+
+@pytest.mark.parametrize('duplicate', [
+    '"id":"22222222-2222-4222-8222-222222222222",',
+    '"i\\u0064":"11111111-1111-4111-8111-111111111111",',
+    '"email":"other@example.com",',
+    '"email_confirmed_at":null,',
+    '"is_anonymous":true,',
+    '"user_metadata":{"role":"guest","role":"owner"},',
+])
+def test_duplicate_auth_fields_fail_closed_then_valid_identity_recovers(duplicate):
+    import json
+    identity = '11111111-1111-4111-8111-111111111111'
+    valid = json.dumps({'id': identity, 'email': 'owner@example.com',
+                        'email_confirmed_at': '2026-01-01T00:00:00Z', 'is_anonymous': False}).encode()
+    malformed = httpx.Response(200, content=b'{' + duplicate.encode() + valid[1:])
+    config = SimpleNamespace(SUPABASE_URL='https://apidhmrlawbjvisnadht.supabase.co',
+                             SUPABASE_ANON_KEY='test-public-key')
+    with patch.object(us_auth, 'settings', config), \
+         patch.dict(us_auth.os.environ, {'US_INVITED_USER_IDS': identity}):
+        with patch.object(us_auth.httpx, 'AsyncClient', provider_client(malformed)):
+            response = TestClient(auth_app()).get('/private', headers={'Authorization': 'Bearer test-session'})
+        assert response.status_code == 503
+        assert response.json() == {'detail': 'US authentication returned an invalid response'}
+        assert malformed.is_closed
+        with patch.object(us_auth.httpx, 'AsyncClient', provider_client(httpx.Response(200, content=valid))):
+            recovered = TestClient(auth_app()).get('/private', headers={'Authorization': 'Bearer test-session'})
+        assert recovered.status_code == 200
+        assert recovered.json() == {'id': identity}
