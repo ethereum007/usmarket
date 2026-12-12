@@ -6,7 +6,7 @@ import httpx
 from fastapi import HTTPException
 from app.config import settings
 from app.services.us_json import same_value
-from app.services.us_remote_transport import post
+from app.services.us_remote_transport import post, parse_reply
 from app.services.us_target import dedicated_supabase_origin
 from app.services.us_publication import validate, content
 
@@ -70,7 +70,7 @@ def execute(action, token, job_id=None, payload=None):
         if response.status_code == 409:
             raise HTTPException(409, 'Refresh status changed; check saved research before retrying')
         response.raise_for_status()
-        result = response.json()
+        result = parse_reply(response)
         if action == 'publish':
             if not isinstance(result,dict) or not isinstance(result.get('package'),dict):
                 raise ValueError('Unconfirmed publication')

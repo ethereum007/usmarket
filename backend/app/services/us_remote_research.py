@@ -4,7 +4,7 @@ import httpx
 from fastapi import HTTPException
 from app.config import settings
 from app.services.us_json import same_value
-from app.services.us_remote_transport import post
+from app.services.us_remote_transport import post, parse_reply
 from app.services.us_target import dedicated_supabase_origin
 from app.services.us_publication import validate, content
 
@@ -32,7 +32,7 @@ def execute(action, token, package_id=None, package_payload=None):
         if response.status_code == 409:
             raise HTTPException(409, 'Saved research conflicts with immutable evidence')
         response.raise_for_status()
-        result = response.json()
+        result = parse_reply(response)
         if action == 'list':
             if not isinstance(result, list) or len(result) > 120 or any(not isinstance(row, dict) for row in result):
                 raise ValueError()

@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from app.config import settings
 from app.services.us_target import dedicated_supabase_origin
 from app.services.us_json import same_value
-from app.services.us_remote_transport import post
+from app.services.us_remote_transport import post, parse_reply
 
 
 def verified_plan(row, plan_id=None, revision=None, source=None):
@@ -78,10 +78,10 @@ def execute(operation, args, token):
         with httpx.Client(timeout=10, follow_redirects=False) as client:
             response = post(client, settings.SUPABASE_URL.rstrip('/') + '/rest/v1/rpc/us_plan_store',
                 headers={'Authorization':'Bearer ' + token, 'apikey':settings.SUPABASE_ANON_KEY}, json=body)
-        if response.status_code == 409 or (response.status_code == 400 and response.json().get('code') == '40001'):
+        if response.status_code == 409 or (response.status_code == 400 and parse_reply(response).get('code') == '40001'):
             raise HTTPException(409, 'Plan unavailable or changed; reload before saving')
         response.raise_for_status()
-        result = response.json()
+        result = parse_reply(response)
         valid = (isinstance(result, list) and all(isinstance(row, dict) for row in result)) if action in {'list','export'} else (isinstance(result, dict) or (action == 'get' and result is None))
         if not valid:
             raise ValueError('Invalid storage response')

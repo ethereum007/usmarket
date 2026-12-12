@@ -10,6 +10,70 @@ from fastapi import HTTPException
 from app.services import swing_repository, us_remote_plans, us_remote_research, us_remote_jobs
 
 
+def test_storage_parser_preserves_independent_objects_and_unknown_values():
+    from app.services.us_remote_transport import parse_reply
+    payload = [{'metadata': {'marker': None}, 'revision': 1},
+               {'metadata': {'marker': False}, 'revision': 2}]
+    assert parse_reply(httpx.Response(200, json=payload)) == payload
+
+
+@pytest.mark.parametrize('operation', ['plans-list', 'plans-save', 'plans-conflict', 'research-list', 'jobs-list'])
+@pytest.mark.parametrize('ambiguity', ['different', 'identical', 'escaped', 'nested'])
+def test_duplicate_storage_fields_reject_without_confirmation_and_recover(operation, ambiguity):
+    key = '11111111-1111-4111-8111-111111111111'
+    source = {'market': 'US', 'currency': 'USD', 'metadata': {'marker': 2}}
+    if operation.startswith('plans-'):
+        module = us_remote_plans
+        row = {**source, 'id': key, 'revision': 1, 'updated_at': '2026-10-29T09:00:00Z'}
+        field, earlier = 'currency', 'INR'
+        detail = 'US remote plan storage is unavailable; no save was confirmed'
+        def invoke():
+            if operation == 'plans-save':
+                return module.execute(swing_repository.save_plan, ('private-owner', key, 0, source), 'synthetic-token')
+            return module.execute(swing_repository.list_plans, ('private-owner',), 'synthetic-token')
+        def recover():
+            return module.execute(swing_repository.list_plans, ('private-owner',), 'synthetic-token')
+        if operation == 'plans-conflict':
+            row, field, earlier = {'code': '40001', 'metadata': {'marker': 2}}, 'code', 'unrecognized'
+    else:
+        module = us_remote_research if operation == 'research-list' else us_remote_jobs
+        row = {'id': key, 'state': 'running', 'updated_at': '2026-10-29T09:00:00Z', 'metadata': {'marker': 2}}
+        field, earlier = 'state', 'completed'
+        detail = ('US remote research storage is unavailable; publication was not confirmed'
+                  if module is us_remote_research else 'Refresh status storage is temporarily unavailable')
+        def invoke():return module.execute('list', 'synthetic-token')
+        recover = invoke
+    encoded = json.dumps(row)
+    if ambiguity == 'nested':
+        encoded = encoded.replace('"marker": 2', '"marker": 1, "marker": 2')
+    else:
+        name = json.dumps(field)
+        if ambiguity == 'escaped':
+            name = '"\\u%04x%s"' % (ord(field[0]), field[1:])
+        value = row[field] if ambiguity == 'identical' else earlier
+        encoded = '{' + name + ':' + json.dumps(value) + ',' + encoded[1:]
+    if operation in {'plans-list', 'research-list', 'jobs-list'}:
+        encoded = '[' + encoded + ']'
+    replies = []
+    def handler(request):
+        response = httpx.Response(400 if operation == 'plans-conflict' and not replies else 200,
+                                 content=encoded.encode() if not replies else b'[]')
+        replies.append(response)
+        return response
+    original = httpx.Client
+    config = SimpleNamespace(SUPABASE_URL='https://apidhmrlawbjvisnadht.supabase.co',
+                             SUPABASE_ANON_KEY='synthetic-public-key')
+    with patch.object(module, 'settings', config), \
+         patch.object(module.httpx, 'Client', lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs)):
+        with pytest.raises(HTTPException) as failure:
+            invoke()
+        assert failure.value.status_code == 503
+        assert failure.value.detail == detail
+        assert replies[0].is_closed
+        assert recover() == []
+    assert len(replies) == 2
+
+
 @pytest.mark.parametrize('operation', ['plans-list', 'plans-save', 'plans-conflict', 'research-list', 'jobs-list'])
 def test_nested_storage_reply_fails_closed_and_later_read_succeeds(operation):
     depth = sys.getrecursionlimit() + 100
