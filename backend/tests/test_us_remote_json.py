@@ -10,6 +10,67 @@ from fastapi import HTTPException
 from app.services import swing_repository, us_remote_plans, us_remote_research, us_remote_jobs
 
 
+@pytest.mark.parametrize('module', [us_remote_plans, us_remote_research, us_remote_jobs])
+def test_slow_small_chunks_expire_close_and_allow_later_read(module, monkeypatch):
+    from app.services import us_remote_transport as transport
+    clock = [0.0]
+    monkeypatch.setattr(transport, 'monotonic', lambda: clock[0], raising=False)
+    streams = []
+    class SlowBody(httpx.SyncByteStream):
+        def __init__(self):self.reads, self.closed = 0, False
+        def __iter__(self):
+            for chunk in [b'['] + [b' '] * 98 + [b']']:
+                self.reads += 1
+                clock[0] += 11
+                yield chunk
+        def close(self):self.closed = True
+    def handler(request):
+        if streams:
+            return httpx.Response(200, content=b'[]')
+        stream = SlowBody()
+        streams.append(stream)
+        return httpx.Response(200, stream=stream)
+    def invoke():
+        if module is us_remote_plans:
+            return module.execute(swing_repository.list_plans, ('private-owner',), 'synthetic-token')
+        return module.execute('list', 'synthetic-token')
+    original = httpx.Client
+    config = SimpleNamespace(SUPABASE_URL='https://apidhmrlawbjvisnadht.supabase.co',
+                             SUPABASE_ANON_KEY='synthetic-public-key')
+    with patch.object(module, 'settings', config), \
+         patch.object(module.httpx, 'Client', lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs)):
+        with pytest.raises(HTTPException) as failure:
+            invoke()
+        assert failure.value.status_code == 503
+        assert 'temporarily unavailable' in failure.value.detail or 'storage is unavailable' in failure.value.detail
+        assert streams[0].closed
+        assert streams[0].reads == 3
+        assert invoke() == []
+
+
+@pytest.mark.parametrize('phase', ['headers', 'end-of-body'])
+def test_remote_elapsed_budget_checked_before_body_and_after_eof(phase, monkeypatch):
+    from app.services import us_remote_transport as transport
+    clock = [0.0]
+    monkeypatch.setattr(transport, 'monotonic', lambda: clock[0], raising=False)
+    class Body(httpx.SyncByteStream):
+        closed, reads = False, 0
+        def __iter__(self):
+            self.reads += 1
+            yield b'[]'
+            clock[0] = 30.0
+        def close(self):self.closed = True
+    stream = Body()
+    def handler(request):
+        if phase == 'headers':clock[0] = 30.0
+        return httpx.Response(200, stream=stream)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ValueError, match='time budget'):
+            transport.post(client, 'https://example.test/rpc', headers={}, json={})
+    assert stream.closed
+    assert stream.reads == (0 if phase == 'headers' else 1)
+
+
 def test_storage_parser_preserves_independent_objects_and_unknown_values():
     from app.services.us_remote_transport import parse_reply
     payload = [{'metadata': {'marker': None}, 'revision': 1},
