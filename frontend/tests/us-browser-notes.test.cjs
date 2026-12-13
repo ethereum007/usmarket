@@ -61,3 +61,16 @@ test('valid notes retain empty text, whitespace and shortlist flags',()=>{
   const store=storage({[notesKey(A)]:JSON.stringify(value)});
   assert.equal(JSON.stringify(readNotes(store,A)),JSON.stringify(value));
 });
+
+test('an existing empty stored value is not treated as a new account collection',()=>{
+  const key=notesKey(A),store=storage({[key]:''});
+  // Match the page's load-before-autosave contract: failed verification pauses writes.
+  let ready=false,notes;
+  try { notes=readNotes(store,A);ready=true; } catch {}
+  if(ready)writeNotes(store,A,notes);
+  assert.equal(ready,false);
+  assert.equal(store.data.get(key),'');
+  assert.equal(store.writes.length,0);
+  assert.equal(JSON.stringify(readNotes(storage(),A)),'{}');
+  assert.equal(JSON.stringify(readNotes(storage({[key]:'{}'}),A)),'{}');
+});

@@ -8,7 +8,8 @@ export function notesKey(owner: string | undefined): string | null {
 export function readNotes(storage: NoteStorage, owner: string | undefined): BrowserNotes {
   const key = notesKey(owner);
   if (!key) return {};
-  const saved: unknown = JSON.parse(storage.getItem(key) || "{}");
+  const raw = storage.getItem(key);
+  const saved: unknown = JSON.parse(raw === null ? "{}" : raw);
   if (!saved || typeof saved !== "object" || Array.isArray(saved)) throw new Error("Browser notes could not be verified");
   const entries = Object.entries(saved);
   if (entries.some(([symbol, value]) =>
