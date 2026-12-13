@@ -7,7 +7,7 @@ import re
 import time
 
 import httpx
-from app.services.us_json import unique_fields
+from app.services.us_json import unique_fields, same_value
 
 REQUEST_DEADLINE_SECONDS = 20
 MAX_RESPONSE_BYTES = 10_000_000
@@ -59,7 +59,7 @@ def filing_evidence(symbol, cik, payload, observed_at):
             raise FilingUnavailable("SEC recent-filing columns are inconsistent")
     reports = recent.get("reportDate", [""] * size)
     item_values = recent.get("items", [""] * size)
-    rows, omitted, seen = [], 0, set()
+    rows, omitted, seen = [], 0, {}
     accepted_forms = {"8-K", "8-K/A", "10-Q", "10-Q/A", "10-K", "10-K/A", "6-K", "6-K/A", "20-F", "20-F/A", "40-F", "40-F/A"}
     for index in range(size):
         if not isinstance(recent["form"][index], str):
@@ -90,17 +90,20 @@ def filing_evidence(symbol, cik, payload, observed_at):
         except (ValueError, TypeError, AttributeError):
             omitted += 1
             continue
-        if accession in seen:
-            omitted += 1
-            continue
-        seen.add(accession)
         form = recent["form"][index]
-        rows.append({"id": f"sec:{cik}:{accession}", "symbol": symbol, "cik": cik, "form": form,
+        row = {"id": f"sec:{cik}:{accession}", "symbol": symbol, "cik": cik, "form": form,
                      "accepted_at": stamp.astimezone(timezone.utc).isoformat(), "filing_date": filing_date.isoformat(),
                      "report_date": report_date or None, "items": items, "amendment": form.endswith("/A"),
                      "source_url": f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession.replace('-', '')}/{document}",
                      "results_item_reported": form.startswith("8-K") and "2.02" in {item.strip() for item in items.split(",")},
-                     "earnings_date": None, "earnings_timing": "unknown", "fiscal_period": None})
+                     "earnings_date": None, "earnings_timing": "unknown", "fiscal_period": None}
+        if accession in seen:
+            if not same_value(seen[accession], row):
+                raise FilingUnavailable("SEC filing accession evidence conflicts")
+            omitted += 1
+            continue
+        seen[accession] = row
+        rows.append(row)
     rows.sort(key=lambda row: (row["accepted_at"], row["id"]), reverse=True)
     return {"state": "partial" if omitted else "available", "symbol": symbol, "cik": cik,
             "observed_at": observed_at.astimezone(timezone.utc).isoformat(), "filings": rows[:20],

@@ -150,11 +150,51 @@ def test_inconsistent_columns_and_wrong_issuer_fail_closed():
         filing_evidence("AAPL", "999", payload(), NOW)
 
 
-def test_duplicate_accession_is_reported_as_partial():
+@pytest.mark.parametrize('equivalent_zone', [False, True])
+def test_identical_duplicate_accession_is_reported_as_partial(equivalent_zone):
     data = payload()
-    data["filings"]["recent"]["accessionNumber"][1] = data["filings"]["recent"]["accessionNumber"][0]
+    recent = data['filings']['recent']
+    for values in recent.values():values[1] = values[0]
+    if equivalent_zone:recent['acceptanceDateTime'][1] = '2026-10-18T16:00:00-04:00'
     evidence = filing_evidence("AAPL", "123", data, NOW)
     assert evidence["state"] == "partial" and evidence["omitted_records"] == 1
+    assert len(evidence['filings']) == 1
+    assert evidence['earnings_status'] == 'unknown'
+
+
+@pytest.mark.parametrize('column,value', [
+    ('form', '8-K/A'), ('filingDate', '2026-10-19'),
+    ('acceptanceDateTime', '2026-10-18T21:00:00Z'), ('primaryDocument', 'other.htm'),
+    ('items', '9.01'), ('reportDate', '2026-10-16'),
+])
+@pytest.mark.parametrize('reverse', [False, True])
+def test_conflicting_valid_accession_rows_never_choose_an_order(column, value, reverse):
+    data = payload()
+    recent = data['filings']['recent']
+    for values in recent.values():values[1] = values[0]
+    recent[column][1] = value
+    if reverse:
+        for values in recent.values():values.reverse()
+    with pytest.raises(FilingUnavailable, match='^SEC filing accession evidence conflicts$'):
+        filing_evidence('AAPL', '123', data, NOW)
+
+
+def test_conflicting_accessions_have_fixed_private_unavailable_route_feedback():
+    from app.us_main import app
+    from app.routes import us_filings as api
+    from app.us_auth import require_us_user
+    data = payload()
+    data['filings']['recent']['accessionNumber'][1] = data['filings']['recent']['accessionNumber'][0]
+    app.dependency_overrides[require_us_user] = lambda: {'id': 'synthetic-owner'}
+    try:
+        with patch.object(api.gateway, 'load', AsyncMock(side_effect=lambda symbol: filing_evidence(symbol, '123', data, NOW))):
+            response = TestClient(app).get('/api/us/filings?symbol=AAPL')
+        assert response.status_code == 503
+        assert response.json() == {'detail': 'SEC filing accession evidence conflicts'}
+        assert response.headers['cache-control'] == 'private, no-store'
+        assert 'authorization' in response.headers['vary'].lower()
+    finally:
+        app.dependency_overrides.clear()
 
 
 @pytest.mark.parametrize("mapping", [{}, {"0": {"ticker": "AAPL", "cik_str": "bad"}},
