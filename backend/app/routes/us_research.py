@@ -32,6 +32,7 @@ from app.services.us_research import run
 from app.services import swing_repository as repository
 from app.services.us_refresh_lock import acquire as acquire_refresh_lock, RefreshBusy, RefreshLock
 from app.services.us_publication import validate as publication_order
+from app.services.us_json import unique_fields
 from app.services import us_remote_research as remote_research
 from app.services import us_remote_jobs as remote_jobs
 
@@ -94,10 +95,11 @@ def read_package(package_id: str, access_token=None):
         package_summary(data)
         return data
     try:
-        data = json.loads((directory() / (package_id + '.json')).read_text(encoding='utf-8'))
+        data = json.loads((directory() / (package_id + '.json')).read_text(encoding='utf-8'),
+                          object_pairs_hook=unique_fields)
     except FileNotFoundError:
         raise HTTPException(404, 'US research package not found') from None
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, RecursionError):
         raise HTTPException(409, 'Saved US research content is invalid') from None
     except OSError:
         raise HTTPException(503, 'Saved US research is temporarily unavailable') from None

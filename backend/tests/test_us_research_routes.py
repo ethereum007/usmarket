@@ -93,6 +93,35 @@ def write_catalog_package(root, package):
     (folder/(package['id']+'.json')).write_text(json.dumps(package), encoding='utf-8')
 
 
+@pytest.mark.parametrize('kind', ['conflicting-field', 'escaped-identical-field', 'nested-field', 'excessive-nesting'])
+def test_unverifiable_local_json_preserves_file_and_valid_catalog_neighbor(client, kind):
+    import sys
+    c, root = client
+    valid, invalid = catalog_package('a'), catalog_package('b')
+    write_catalog_package(root, valid)
+    encoded = json.dumps(invalid)
+    if kind == 'conflicting-field':
+        encoded = '{"market":"NSE",' + encoded[1:]
+    elif kind == 'escaped-identical-field':
+        encoded = '{"mar\\u006bet":"US",' + encoded[1:]
+    elif kind == 'nested-field':
+        encoded = encoded[:-1] + ',"features":{"AAPL":{"close":1,"close":2}}}'
+    else:
+        depth = sys.getrecursionlimit() + 100
+        encoded = encoded[:-1] + ',"metadata":' + '[' * depth + 'null' + ']' * depth + '}'
+    path = root / 'us-research' / (invalid['id'] + '.json')
+    path.write_text(encoded, encoding='utf-8')
+    original = path.read_bytes()
+    direct = c.get('/api/us/research/packages/' + invalid['id'])
+    assert direct.status_code == 409
+    assert direct.json() == {'detail': 'Saved US research content is invalid'}
+    catalog = c.get('/api/us/research/packages')
+    assert catalog.status_code == 200
+    assert [row['id'] for row in catalog.json()['packages']] == [valid['id']]
+    assert catalog.json()['unavailable_packages'] == 1
+    assert path.read_bytes() == original
+
+
 @pytest.mark.parametrize('value', [float('nan'), float('inf'), float('-inf')])
 @pytest.mark.parametrize('remote', [False, True])
 def test_nonfinite_saved_evidence_does_not_break_catalog_or_reopen(client, monkeypatch, value, remote):
