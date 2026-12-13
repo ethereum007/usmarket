@@ -7,6 +7,7 @@ import re
 import time
 
 import httpx
+from app.services.us_json import unique_fields
 
 REQUEST_DEADLINE_SECONDS = 20
 MAX_RESPONSE_BYTES = 10_000_000
@@ -130,8 +131,8 @@ class SecGateway:
                         if len(body) + len(chunk) > MAX_RESPONSE_BYTES:
                             raise FilingUnavailable("SEC evidence is temporarily unavailable")
                         body.extend(chunk)
-                    data = json.loads(body)
-            except (httpx.HTTPError, ValueError):
+                    data = json.loads(body, object_pairs_hook=unique_fields)
+            except (httpx.HTTPError, ValueError, RecursionError):
                 raise FilingUnavailable("SEC evidence is temporarily unavailable") from None
             if len(self.cache) >= 64:
                 self.cache.pop(next(iter(self.cache)))

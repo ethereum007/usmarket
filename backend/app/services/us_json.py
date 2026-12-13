@@ -1,4 +1,14 @@
-"""JSON content equality without Python boolean/number coercion."""
+"""Unambiguous JSON objects and equality without boolean/number coercion."""
+
+
+def unique_fields(pairs):
+    """JSON decoder hook; reject even identical or escaped duplicate keys."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('Duplicate JSON response field')
+        result[key] = value
+    return result
 
 
 def same_value(left, right):

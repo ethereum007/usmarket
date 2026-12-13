@@ -1,24 +1,16 @@
 """Bound decoded RPC replies before adapters parse or acknowledge them."""
 import httpx
 from time import monotonic
+from app.services.us_json import unique_fields
 
 
 MAX_REPLY_BYTES = 16 * 1024 * 1024
 REPLY_BUDGET_SECONDS = 30.0
 
 
-def _unique_fields(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError('Duplicate remote storage response field')
-        result[key] = value
-    return result
-
-
 def parse_reply(response):
     """Require one interpretation of every object before adapter validation."""
-    return response.json(object_pairs_hook=_unique_fields)
+    return response.json(object_pairs_hook=unique_fields)
 
 
 def post(client, url, *, headers, json):

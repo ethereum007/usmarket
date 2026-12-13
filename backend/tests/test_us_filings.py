@@ -12,6 +12,52 @@ from app.services.us_filings import issuer_for, filing_evidence, FilingUnavailab
 NOW = datetime(2026, 10, 20, tzinfo=timezone.utc)
 
 
+@pytest.mark.parametrize('ambiguity', ['ticker', 'escaped-ticker', 'identical-cik', 'issuer', 'items', 'nested-json'])
+def test_ambiguous_sec_json_is_not_cached_or_verified_and_later_recovers(ambiguity):
+    import sys
+    mapping_url = 'https://www.sec.gov/files/company_tickers.json'
+    submission_url = 'https://data.sec.gov/submissions/CIK0000000123.json'
+    mapping = {'0': {'ticker': 'AAPL', 'cik_str': 123}}
+    target = mapping_url if ambiguity in {'ticker', 'escaped-ticker', 'identical-cik'} else submission_url
+    if ambiguity == 'ticker':
+        malformed = b'{"0":{"ticker":"OTHER","ticker":"AAPL","cik_str":123}}'
+    elif ambiguity == 'escaped-ticker':
+        malformed = b'{"0":{"ti\\u0063ker":"OTHER","ticker":"AAPL","cik_str":123}}'
+    elif ambiguity == 'identical-cik':
+        malformed = b'{"0":{"ticker":"AAPL","cik_str":123,"cik_str":123}}'
+    elif ambiguity == 'issuer':
+        malformed = ('{"cik":"999",' + json.dumps(payload())[1:]).encode()
+    elif ambiguity == 'items':
+        malformed = json.dumps(payload()).replace('"items":', '"items":["9.01","9.01"],"items":').encode()
+    else:
+        depth = sys.getrecursionlimit() + 100
+        malformed = b'{"metadata":' + b'[' * depth + b'null' + b']' * depth + b'}'
+    replies, failed = [], [False]
+    def handler(request):
+        url = str(request.url)
+        if url == target and not failed[0]:
+            failed[0] = True
+            response = httpx.Response(200, content=malformed)
+        else:
+            response = httpx.Response(200, json=mapping if url == mapping_url else payload())
+        replies.append(response)
+        return response
+    async def exercise():
+        gateway = SecGateway(interval=0)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with pytest.raises(FilingUnavailable, match='^SEC evidence is temporarily unavailable$'):
+                await gateway.load('AAPL', client)
+            assert target not in gateway.cache
+            assert not gateway.lock.locked()
+            assert all(response.is_closed for response in replies)
+            recovered = await gateway.load('AAPL', client)
+            assert recovered['state'] == 'available' and recovered['cik'] == '123'
+            assert recovered['earnings_status'] == 'unknown'
+            assert len(recovered['filings']) == 2
+            assert all(row['earnings_date'] is None for row in recovered['filings'])
+    asyncio.run(exercise())
+
+
 def test_oversized_stream_stops_early_closes_and_can_recover(monkeypatch):
     monkeypatch.setattr('app.services.us_filings.MAX_RESPONSE_BYTES', 100_000)
     class Oversized(httpx.AsyncByteStream):
