@@ -10,6 +10,7 @@ import json
 from datetime import datetime
 import os
 from uuid import UUID
+from threading import BoundedSemaphore
 
 import httpx
 from fastapi import HTTPException, Request
@@ -19,6 +20,9 @@ from app.services.us_target import dedicated_supabase_origin
 
 AUTH_DEADLINE_SECONDS = 5.0
 MAX_AUTH_RESPONSE_BYTES = 256 * 1024
+# A synchronous nonblocking reservation is safe across event loops/threads and
+# never queues private requests behind a slow identity provider.
+_AUTH_CAPACITY = BoundedSemaphore(8)
 
 
 def unique_identity_fields(pairs):
@@ -44,6 +48,15 @@ def configured_invites() -> set[str]:
 
 
 async def verify_us_token(token: str) -> dict:
+    if not _AUTH_CAPACITY.acquire(blocking=False):
+        raise HTTPException(503, 'US authentication is temporarily unavailable')
+    try:
+        return await _verify_us_token(token)
+    finally:
+        _AUTH_CAPACITY.release()
+
+
+async def _verify_us_token(token: str) -> dict:
     origin = settings.SUPABASE_URL
     public_key = settings.SUPABASE_ANON_KEY
     if not dedicated_supabase_origin(origin) or not public_key:

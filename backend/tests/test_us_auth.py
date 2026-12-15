@@ -17,6 +17,88 @@ def auth_app():
     return app
 
 
+@pytest.mark.parametrize('phase', ['headers', 'body'])
+def test_verification_capacity_rejects_excess_and_cancellation_releases_slot(phase, monkeypatch):
+    import asyncio
+    import json
+    from fastapi import HTTPException
+    identity = '11111111-1111-4111-8111-111111111111'
+    encoded = json.dumps({'id': identity, 'email': 'synthetic@example.test',
+                                     'email_confirmed_at': '2026-01-01T00:00:00Z'}).encode()
+    monkeypatch.setattr(us_auth, 'settings', SimpleNamespace(
+        SUPABASE_URL='https://apidhmrlawbjvisnadht.supabase.co', SUPABASE_ANON_KEY='synthetic-public-key'))
+    monkeypatch.setenv('US_INVITED_USER_IDS', identity)
+    original = httpx.AsyncClient
+    async def exercise():
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = []
+        class Body(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                await release.wait()
+                yield encoded
+            async def aclose(self):pass
+        async def handler(request):
+            calls.append(request)
+            if len(calls) <= 8:
+                if len(calls) == 8:entered.set()
+                if phase == 'headers':await release.wait()
+                return httpx.Response(200, stream=Body())
+            return httpx.Response(200, content=encoded)
+        with patch.object(us_auth.httpx, 'AsyncClient', lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs)):
+            holders = [asyncio.create_task(us_auth.verify_us_token('synthetic-holder')) for _ in range(8)]
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                with pytest.raises(HTTPException) as failure:
+                    await us_auth.verify_us_token('synthetic-excess')
+                assert failure.value.status_code == 503
+                assert failure.value.detail == 'US authentication is temporarily unavailable'
+                assert len(calls) == 8
+                holders[0].cancel()
+                with pytest.raises(asyncio.CancelledError):await holders[0]
+                assert (await us_auth.verify_us_token('synthetic-replacement'))['id'] == identity
+                assert len(calls) == 9
+            finally:
+                release.set()
+                await asyncio.gather(*holders, return_exceptions=True)
+            # Full completion also returns capacity, without caching an identity.
+            for _ in range(9):
+                assert (await us_auth.verify_us_token('synthetic-later'))['id'] == identity
+            assert len(calls) == 18
+    asyncio.run(exercise())
+
+
+def test_timed_out_verifications_return_all_capacity(monkeypatch):
+    import asyncio
+    from fastapi import HTTPException
+    identity = '11111111-1111-4111-8111-111111111111'
+    monkeypatch.setattr(us_auth, 'settings', SimpleNamespace(
+        SUPABASE_URL='https://apidhmrlawbjvisnadht.supabase.co', SUPABASE_ANON_KEY='synthetic-public-key'))
+    monkeypatch.setenv('US_INVITED_USER_IDS', identity)
+    monkeypatch.setattr(us_auth, 'AUTH_DEADLINE_SECONDS', 0.1)
+    original = httpx.AsyncClient
+    async def exercise():
+        streams = []
+        class Body(httpx.AsyncByteStream):
+            closed = False
+            async def __aiter__(self):
+                await asyncio.Event().wait()
+                yield b'never'
+            async def aclose(self):self.closed = True
+        def handler(request):
+            if len(streams) < 8:
+                stream = Body()
+                streams.append(stream)
+                return httpx.Response(200, stream=stream)
+            return httpx.Response(200, json={'id': identity, 'email': 'synthetic@example.test',
+                                            'email_confirmed_at': '2026-01-01T00:00:00Z'})
+        with patch.object(us_auth.httpx, 'AsyncClient', lambda **kwargs: original(transport=httpx.MockTransport(handler), **kwargs)):
+            failures = await asyncio.gather(*(us_auth.verify_us_token('synthetic-timeout') for _ in range(8)), return_exceptions=True)
+            assert all(isinstance(error, HTTPException) and error.status_code == 503 for error in failures)
+            assert len(streams) == 8 and all(stream.closed for stream in streams)
+            assert (await us_auth.verify_us_token('synthetic-recovered'))['id'] == identity
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize('headers',[
     {}, {'Host':'localhost'}, {'Origin':'http://localhost:3108'},
     {'Host':'public.example','X-Forwarded-Host':'localhost'},
