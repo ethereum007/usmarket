@@ -6,6 +6,84 @@ from app.services import us_request_limits as limits
 from app.us_main import app
 
 
+@pytest.mark.parametrize('phase', ['upload', 'downstream'])
+def test_concurrent_private_writes_are_bounded_without_blocking_reads(phase):
+    async def exercise():
+        entered, release = asyncio.Event(), asyncio.Event()
+        active, reached, sent = [], [], []
+        async def receive_holder():
+            if phase == 'upload':
+                active.append(True)
+                if len(active) == 8:entered.set()
+                await release.wait()
+            return {'type':'http.request','body':b'synthetic','more_body':False}
+        async def receive_excess():raise AssertionError('Excess body must not be read')
+        async def receive_valid():return {'type':'http.request','body':b'valid','more_body':False}
+        async def send(message):sent.append(message)
+        async def downstream(scope, receive, send):
+            if scope.get('holder'):
+                await receive()
+                if phase == 'downstream':
+                    active.append(True)
+                    if len(active) == 8:entered.set()
+                await release.wait()
+            reached.append(scope['path'])
+        middleware = limits.USRequestBodyLimit(downstream)
+        scope = {'type':'http','method':'POST','path':'/api/us/plans','headers':[]}
+        holders = [asyncio.create_task(middleware({**scope,'holder':True},receive_holder,send)) for _ in range(8)]
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            await middleware(scope, receive_excess, send)
+            assert sent[0]['status'] == 503
+            assert sent[-1]['body'] == b'{"detail":"US service is temporarily unavailable"}'
+            assert dict(sent[0]['headers'])[b'cache-control'] == b'private, no-store'
+            assert dict(sent[0]['headers'])[b'vary'] == b'Authorization'
+            assert reached == []
+            await middleware({**scope,'method':'GET','path':'/api/health'},receive_excess,send)
+            await middleware({**scope,'method':'GET','path':'/api/us/research/packages'},receive_excess,send)
+            assert reached == ['/api/health','/api/us/research/packages']
+            holders[0].cancel()
+            with pytest.raises(asyncio.CancelledError):await holders[0]
+            await middleware(scope,receive_valid,send)
+            assert reached[-1] == '/api/us/plans'
+        finally:
+            release.set()
+            await asyncio.gather(*holders,return_exceptions=True)
+        assert len([path for path in reached if path == '/api/us/plans']) == 8
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize('failure', ['disconnect', 'oversized', 'timeout', 'application-error'])
+def test_private_write_failures_do_not_leak_admission_capacity(monkeypatch, failure):
+    monkeypatch.setattr(limits, 'BODY_DEADLINE_SECONDS', 0.01)
+    async def exercise():
+        mode, reached = [failure], []
+        async def receive():
+            if mode[0] == 'timeout':await asyncio.Event().wait()
+            if mode[0] == 'disconnect':return {'type':'http.disconnect'}
+            return {'type':'http.request','body':b'valid','more_body':False}
+        async def downstream(scope, receive, send):
+            if mode[0] == 'application-error':raise RuntimeError('Synthetic application failure')
+            reached.append(await receive())
+        middleware = limits.USRequestBodyLimit(downstream)
+        scope = {'type':'http','method':'POST','path':'/api/us/plans','headers':[]}
+        if failure == 'oversized':scope['headers'] = [(b'content-length', b'99999999')]
+        for _ in range(9):
+            sent = []
+            async def send(message):sent.append(message)
+            if failure == 'application-error':
+                with pytest.raises(RuntimeError):await middleware(scope,receive,send)
+            else:
+                await middleware(scope,receive,send)
+                if failure == 'disconnect':assert sent == []
+                else:assert sent[0]['status'] == (408 if failure == 'timeout' else 413)
+        mode[0] = 'valid'
+        scope['headers'] = []
+        await middleware(scope,receive,send)
+        assert reached == [{'type':'http.request','body':b'valid','more_body':False}]
+    asyncio.run(exercise())
+
+
 async def invoke(messages, headers=(), stalled=False):
     sent, reached, reads = [], [], []
     async def receive():

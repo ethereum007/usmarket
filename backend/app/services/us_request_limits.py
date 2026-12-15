@@ -1,6 +1,7 @@
 """Bound private write bodies before JSON parsing; never logs request content."""
 import asyncio
 from time import monotonic
+from threading import BoundedSemaphore
 
 from starlette.responses import JSONResponse
 
@@ -11,6 +12,7 @@ BODY_DEADLINE_SECONDS = 10
 class USRequestBodyLimit:
     def __init__(self, app):
         self.app = app
+        self._capacity = BoundedSemaphore(8)
 
     async def __call__(self, scope, receive, send):
         path = scope.get('path', '')
@@ -24,6 +26,16 @@ class USRequestBodyLimit:
                 'Expires': '0', 'Vary': 'Authorization',
             })(scope, receive, send)
 
+        if not self._capacity.acquire(blocking=False):
+            return await reject(503, 'US service is temporarily unavailable')
+        try:
+            # Retain the reservation until downstream work releases the buffered
+            # request too, rather than admitting unbounded completed uploads.
+            return await self._bounded(scope, receive, send, reject)
+        finally:
+            self._capacity.release()
+
+    async def _bounded(self, scope, receive, send, reject):
         for key, value in scope.get('headers', []):
             if key.lower() == b'content-length' and value.isdigit():
                 declared = value.lstrip(b'0') or b'0'
