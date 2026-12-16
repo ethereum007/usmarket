@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import tempfile
 
-from app.services.us_json import same_value
+from app.services.us_json import same_value, unique_fields
 from app.services.swing_repository import database
 
 
@@ -61,7 +61,7 @@ def publish(package: dict, folder: Path):
     with database(folder / ".publication.sqlite3") as connection:
         connection.execute("BEGIN IMMEDIATE")
         if target.exists():
-            saved = json.loads(target.read_text(encoding="utf-8"))
+            saved = json.loads(target.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
             validate(saved)
             if not same_value(content(saved), content(package)):
                 raise ValueError("US publication identity conflicts with immutable saved content")
@@ -71,11 +71,12 @@ def publish(package: dict, folder: Path):
         replace_pointer = saved["state"] == "final"
         if replace_pointer and pointer.exists():
             try:
-                previous_pointer = json.loads(pointer.read_text(encoding="utf-8"))
+                previous_pointer = json.loads(pointer.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
                 previous_id = previous_pointer["id"]
                 if not re.fullmatch(r"[a-f0-9]{64}", previous_id):
                     raise ValueError()
-                previous = json.loads((folder / (previous_id + ".json")).read_text(encoding="utf-8"))
+                previous = json.loads((folder / (previous_id + ".json")).read_text(encoding="utf-8"),
+                                      object_pairs_hook=unique_fields)
                 previous_order = validate(previous)
                 if previous["id"] != previous_id or previous["universe"] != saved["universe"] or previous["state"] != "final" or previous_pointer.get("session") != previous["session"]:
                     raise ValueError()

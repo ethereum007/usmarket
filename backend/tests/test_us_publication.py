@@ -20,6 +20,35 @@ def pointer(root):
     return json.loads((root / "us-test-latest-final.json").read_text(encoding="utf-8"))["id"]
 
 
+@pytest.mark.parametrize('stage', ['replay', 'pointer', 'prior-package'])
+@pytest.mark.parametrize('kind', ['conflicting', 'identical', 'escaped', 'nested'])
+def test_ambiguous_saved_json_cannot_replay_or_advance_final(tmp_path, stage, kind):
+    original = {**package(), 'metadata': {'marker': 2}}
+    path, _ = save_package(original, tmp_path)
+    final_pointer = tmp_path / 'us-test-latest-final.json'
+    damaged = final_pointer if stage == 'pointer' else path
+    encoded = damaged.read_text(encoding='utf-8')
+    field, earlier = ('id', 'c' * 64) if stage == 'pointer' else ('state', 'partial')
+    if kind == 'nested':
+        if stage == 'pointer':
+            encoded = encoded[:-1] + ',"metadata":{"marker":1,"marker":2}}'
+        else:
+            encoded = encoded.replace('"marker": 2', '"marker": 1, "marker": 2')
+    else:
+        current = json.loads(encoded)[field]
+        name = json.dumps(field)
+        if kind == 'escaped':name = '"\\u%04x%s"' % (ord(field[0]), field[1:])
+        encoded = '{' + name + ':' + json.dumps(current if kind == 'identical' else earlier) + ',' + encoded[1:]
+    damaged.write_text(encoded, encoding='utf-8')
+    before = {item: item.read_bytes() for item in (path, final_pointer)}
+    candidate = original if stage == 'replay' else package('b', '2026-07-02', '2026-07-03T00:00:00+00:00')
+    with pytest.raises(ValueError):
+        save_package(candidate, tmp_path)
+    assert all(item.read_bytes() == content for item, content in before.items())
+    assert not (tmp_path / ('b' * 64 + '.json')).exists()
+    assert list(tmp_path.glob('.us-publish-*.tmp')) == []
+
+
 def test_late_older_session_cannot_regress_latest_final(tmp_path):
     newest = package("b", "2026-07-02", "2026-07-02T21:00:00+00:00")
     save_package(newest, tmp_path)
